@@ -388,7 +388,7 @@ div[class*="balloon__close-button"]{filter:invert(1) opacity(.7)}
   <div class="card" style="margin-bottom:12px">
     <div class="ct"><span style="color:var(--mint)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M8 21h8M12 17v4M17 5h3a1 1 0 0 1 1 1c0 3-2 5-4 5M7 5H4a1 1 0 0 0-1 1c0 3 2 5 4 5"/><path d="M7 3h10v6a5 5 0 0 1-10 0V3z"/></svg></span>Рейтинг торговых <span id="tp-month-lbl" style="font-size:10px;color:var(--text3);text-transform:none;font-weight:400;margin-left:4px"></span></div>
     <table>
-      <thead><tr><th>#</th><th>Торговый</th><th>Акт.</th><th>Прогноз</th><th>Прогноз без фрода</th><th>Пред.</th><th>Партнёров</th><th>3м+</th><th>3+</th><th>10+</th><th>Фрод</th><th>% фрод</th><th>Тренд</th></tr></thead>
+      <thead><tr><th>#</th><th>Торговый</th><th>Акт.</th><th>Прогноз</th><th>Прогноз без фрода</th><th>Пред.</th><th>Партнёров</th><th>3м+</th><th>3+</th><th>10+</th><th>Фрод</th><th>% фрод</th><th title="Возврат из фрода: уже входит в «Акт.»">Возврат</th><th>Тренд</th></tr></thead>
       <tbody id="tp-tbl"></tbody>
     </table>
   </div>
@@ -434,7 +434,7 @@ div[class*="balloon__close-button"]{filter:invert(1) opacity(.7)}
   <div class="card">
     <div class="ct"><span style="color:var(--mint)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>Партнёры (Ритейл) <span id="pr-month-lbl" style="font-size:10px;color:var(--text3);text-transform:none;font-weight:400;margin-left:4px"></span></div>
     <table>
-      <thead><tr><th>#</th><th>Партнёр</th><th>Торговый</th><th>Тек.</th><th>Прогноз</th><th>Пред.</th><th>Фрод</th><th>% фрод</th><th>Тренд</th><th>Сегмент</th><th>Акт. 3м+</th></tr></thead>
+      <thead><tr><th>#</th><th>Партнёр</th><th>Торговый</th><th>Тек.</th><th>Прогноз</th><th>Пред.</th><th>Фрод</th><th>% фрод</th><th>Тренд</th><th>Сегмент</th><th>Акт. 3м+</th><th title="Возврат из фрода: уже входит в «Тек.»">Возврат</th></tr></thead>
       <tbody id="pr-tbl"></tbody>
     </table>
   </div>
@@ -1488,6 +1488,7 @@ function renderTPTab(d,dp,pv){
     return (daysPassed && daysInMonth) ? Math.round(actsNoFraud / daysPassed * daysInMonth) : actsNoFraud;
   };
 
+  const retByTp={}; (d.ret_items||[]).forEach(i=>{retByTp[i.t]=(retByTp[i.t]||0)+i.n;});
   document.getElementById('tp-tbl').innerHTML=d.tp.map((t,i)=>{
     const pa=prevMap[t.name];
     const fc=forecastFor(t);
@@ -1509,6 +1510,7 @@ function renderTPTab(d,dp,pv){
       <td><span class="bdg ${t.p10>0?'ba2':'bb2'}">${t.p10}</span></td>
       <td class="fraud-val">${t.fraud||0}</td>
       <td><span class="bdg ${t.fraud_pct>20?'br2':t.fraud_pct>10?'ba2':'bg2'}">${t.fraud_pct}%</span></td>
+      <td title="Возврат из фрода, уже входит в «Акт.»" style="color:var(--mint)">${retByTp[t.name]?'+'+retByTp[t.name]:'—'}</td>
       <td>${tr}</td>
     </tr>`;
   }).join('');
@@ -1647,6 +1649,7 @@ function renderPRTable(all,filter){
   if(filter==='grow') data=all.filter(p=>p.forecast>p.prev&&p.prev>0);
   if(filter==='drop') data=all.filter(p=>p.forecast<p.prev&&p.prev>0);
   if(filter==='a3') data=all.filter(p=>p.a3);
+  const retByP={}; ((DB.months[cur]||{}).ret_items||[]).forEach(i=>{retByP[i.r+'|||'+i.t]=(retByP[i.r+'|||'+i.t]||0)+i.n;});
   document.getElementById('pr-tbl').innerHTML=data.map((p,i)=>{
     const tr=p.forecast>p.prev?`<span class="up">↑${p.forecast-p.prev}</span>`:p.forecast<p.prev?`<span class="dn">↓${p.prev-p.forecast}</span>`:'—';
     const seg=p.acts>=10?'<span class="bdg ba2">10+</span>':p.acts>=3?'<span class="bdg bg2">3+</span>':'<span class="bdg bb2">1+</span>';
@@ -1663,6 +1666,7 @@ function renderPRTable(all,filter){
       <td>${tr}</td>
       <td>${seg}</td>
       <td>${p.a3===null||p.a3===undefined?'—':p.a3?(p.a3adv?'<span class="bdg ba2" title="Новый или ожил: 2 месяца подряд — засчитан авансом">аванс</span>':'<span class="bdg bg2" title="Продаёт 3 месяца подряд">✓</span>'):''}</td>
+      <td style="color:var(--mint)" title="Возврат из фрода, уже входит в «Тек.»">${retByP[p.r+'|||'+p.t]?'+'+retByP[p.r+'|||'+p.t]:'—'}</td>
     </tr>`;
   }).join('');
 }

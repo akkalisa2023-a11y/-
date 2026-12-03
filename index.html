@@ -269,6 +269,8 @@ div[class*="balloon__close-button"]{filter:invert(1) opacity(.7)}
       <input type="file" id="file-act" accept=".xlsx" onchange="loadFile(this,'act')">
       <label class="upload-btn" for="file-privl">＋ Привлечение</label>
       <input type="file" id="file-privl" accept=".xlsx" onchange="loadFile(this,'privl')">
+      <label class="upload-btn" for="file-ret" title="Файл выплат оператора: номера, оплаченные повторно, возвращаются в факт">＋ Возврат из фрода</label>
+      <input type="file" id="file-ret" accept=".xlsx" onchange="loadReturns(this)">
       <button class="upload-btn" onclick="showBotSettings()" style="background:rgba(0,136,204,0.15);border-color:rgba(0,136,204,0.4);color:#29abe2" title="Настройки Telegram бота">✈️ TG</button>
       <button class="upload-btn" onclick="requestCheckinsNow()" style="background:rgba(52,199,142,0.1)" title="Запросить геолокацию у всех агентов прямо сейчас">📍 Запросить локации</button>
       <button class="upload-btn" onclick="openTerritoriesModal()" style="background:rgba(154,89,224,0.12);border-color:rgba(154,89,224,0.4);color:#b98cf0" title="Закрепить города за торговыми">🗺️ Территории</button>
@@ -829,6 +831,7 @@ function processActivations(headers, rows){
     const totalNoFraud = acts.length - ft;
     const forecastNoFraud = lastDate ? forecastFor(totalNoFraud) : null;
 
+    const prevRet = (stored.months[m] && stored.months[m].ret_items) || [];
     stored.months[m]={total:acts.length,ap:Object.keys(actsByR).length,
       p3:vals.filter(v=>v>=3).length,p10:vals.filter(v=>v>=10).length,
       avg:+(acts.length/Object.keys(actsByR).length).toFixed(1),
@@ -837,6 +840,12 @@ function processActivations(headers, rows){
       forecast, forecast_no_fraud:forecastNoFraud,
       last_date: lastDate, unassigned,
       tp:tpList,partners:prList,ops};
+    if(prevRet.length){ // возвраты из фрода переживают перезаливку месяца
+      stored.months[m].ret_items=[];
+      applyRetItems(stored.months[m], prevRet, +1);
+      stored.months[m].ret_items=prevRet;
+      stored.months[m].ret_total=prevRet.reduce((x,i)=>x+i.n,0);
+    }
     added++;
   });
   localStorage.setItem('as_dash_v4',JSON.stringify(stored));
@@ -952,6 +961,175 @@ function processPrivl(headers,rows){
   if(document.getElementById('tat').style.display!=='none'){
     renderPrivlMonthBtns();
     renderPrivl();
+  }
+}
+
+
+// ── ВОЗВРАТ ИЗ ФРОДА ─────────────────────────────────────────
+// Файл: лист выплат оператора (колонка «Номер телефона», месяцы «Октябрь 2026», «Ноябрь 2026»)
+// + лист отчёта активаций (номер в колонке AA). Номер возвращается в факт месяца выплаты,
+// если (1) оператор заплатил за него в этом месяце и (2) у партнёра за месяц активации
+// в ДАШБОРДЕ был фрод. Признак «Фрод» из файла не используется. Торговый — тот, за кем партнёр сейчас.
+const RET_MONTHS = {'январь':1,'февраль':2,'март':3,'апрель':4,'май':5,'июнь':6,'июль':7,'август':8,'сентябрь':9,'октябрь':10,'ноябрь':11,'декабрь':12};
+function retNumKey(v){ const d=String(v==null?'':v).replace(/\D/g,''); return d.length>=10 ? d.slice(-10) : ''; }
+
+function applyRetItems(mo, items, sign){
+  if(!items || !items.length) return;
+  mo.partners = mo.partners || []; mo.tp = mo.tp || []; mo.ops = mo.ops || {};
+  const sumByR = r => mo.partners.filter(p=>p.r===r).reduce((x,p)=>x+p.acts,0);
+  items.forEach(it=>{
+    const n = it.n*sign;
+    if(mo.total_no_fraud==null) mo.total_no_fraud = mo.total-(mo.fraud||0);
+    const before = sumByR(it.r);
+    let p = mo.partners.find(x=>x.r===it.r && x.t===it.t);
+    if(!p){
+      if(sign<0) return;
+      p = {r:it.r, t:it.t, acts:0, fraud:0, rt:it.rt||'', fraud_pct:0};
+      mo.partners.push(p);
+    }
+    p.acts += n;
+    p.fraud_pct = p.acts ? +((p.fraud||0)/p.acts*100).toFixed(1) : 0;
+    if(p.acts<=0) mo.partners.splice(mo.partners.indexOf(p),1);
+    const after = sumByR(it.r);
+    mo.total += n; mo.total_no_fraud += n;
+    if(before<=0 && after>0) mo.ap++; else if(before>0 && after<=0) mo.ap--;
+    mo.p3 += (after>=3?1:0)-(before>=3?1:0);
+    mo.p10 += (after>=10?1:0)-(before>=10?1:0);
+    let tp = mo.tp.find(x=>x.name===it.t);
+    if(!tp){
+      if(sign<0) return;
+      tp = {name:it.t, acts:0, partners:0, p3:0, p10:0, fraud:0, fraud_pct:0};
+      mo.tp.push(tp);
+    }
+    tp.acts += n;
+    const ps = mo.partners.filter(x=>x.t===tp.name);
+    tp.partners = ps.length;
+    tp.p3 = ps.filter(x=>x.acts>=3).length;
+    tp.p10 = ps.filter(x=>x.acts>=10).length;
+    tp.fraud_pct = tp.acts ? +((tp.fraud||0)/tp.acts*100).toFixed(1) : 0;
+    if(tp.acts<=0) mo.tp.splice(mo.tp.indexOf(tp),1);
+    Object.entries(it.ops||{}).forEach(([op,c])=>{
+      mo.ops[op] = (mo.ops[op]||0) + c*sign;
+      if(mo.ops[op]<=0) delete mo.ops[op];
+    });
+  });
+  mo.tp.sort((a,b)=>b.acts-a.acts);
+  mo.partners.sort((a,b)=>b.acts-a.acts);
+  mo.avg = mo.ap ? +(mo.total/mo.ap).toFixed(1) : 0;
+  mo.fraud_pct = mo.total ? +((mo.fraud||0)/mo.total*100).toFixed(1) : 0;
+  if(mo.forecast!=null && mo.last_date){
+    const fc = monthForecaster(mo.last_date);
+    mo.forecast = fc(mo.total);
+    mo.forecast_no_fraud = fc(mo.total_no_fraud);
+  }
+}
+
+function setRetItems(mo, key, items){ // заменяет возвраты по ключу «месяц выплаты|месяц активации»
+  mo.ret_items = mo.ret_items || [];
+  const old = mo.ret_items.filter(i=>i.k===key);
+  if(old.length) applyRetItems(mo, old, -1);
+  mo.ret_items = mo.ret_items.filter(i=>i.k!==key);
+  items.forEach(i=>{ i.k = key; });
+  applyRetItems(mo, items, +1);
+  mo.ret_items.push(...items);
+  mo.ret_total = mo.ret_items.reduce((x,i)=>x+i.n,0);
+}
+
+// Чистая функция (без интерфейса): считает, какие номера вернуть
+function buildReturns(actRows, payRows, months){
+  const ah = (actRows[0]||[]).map(x=>String(x||'').trim());
+  const iNum = (ah[26]==='Номер') ? 26 : ah.lastIndexOf('Номер');
+  const iOp = colIdx(ah,'Оператор'), iR = colIdx(ah,'Ритейл'), iRT = colIdx(ah,'Ритейл 1С'),
+        iT = colIdx(ah,'Торговый'), iD = colIdx(ah,'Дата активации'), iF = colIdx(ah,'Причина отключения');
+  if(iNum<0 || iR<0 || iT<0 || iD<0) return {error:'В отчёте активаций не нашёл нужные колонки (Номер, Ритейл, Торговый, Дата активации)'};
+  const ph = payRows[0]||[];
+  let target=null, rewardCol=-1;
+  ph.forEach((c,i)=>{
+    const m = String(c||'').trim().toLowerCase().match(/^([а-яё]+)\s+(\d{4})$/);
+    if(m && RET_MONTHS[m[1]]){ target = m[2]+'-'+String(RET_MONTHS[m[1]]).padStart(2,'0'); rewardCol = i; }
+  });
+  if(!target) return {error:'На листе выплат не нашёл колонку месяца (например «Ноябрь 2026»)'};
+  const actMap = new Map();
+  for(let i=1;i<actRows.length;i++){
+    const r = actRows[i]; if(!r) continue;
+    const k = retNumKey(r[iNum]); if(k) actMap.set(k, r);
+  }
+  const st = {total:0, paid:0, noReport:0, noMonth:0, notFraudFile:0, notFraudDash:0, noPartner:0, added:0};
+  const groups = {}, seen = new Set(), actMonths = new Set();
+  for(let i=2;i<payRows.length;i++){
+    const r = payRows[i]; if(!r) continue;
+    const num = retNumKey(r[1]); if(!num || seen.has(num)) continue;
+    seen.add(num); st.total++;
+    if(!(parseFloat(r[rewardCol])>0)) continue;
+    st.paid++;
+    const a = actMap.get(num);
+    if(!a){ st.noReport++; continue; }
+    const am = excelToMonth(a[iD]);
+    const mo = am ? months[am] : null;
+    if(!mo){ st.noMonth++; continue; }
+    actMonths.add(am);
+    const rn = String(a[iR]||'').trim(), tn = String(a[iT]||'').trim();
+    if(!rn || !tn){ st.noPartner++; continue; }
+    const rt = iRT>=0 ? String(a[iRT]||'').trim() : '';
+    const pd = (mo.partners||[]).find(p=>p.r===rn && p.t===tn) ||
+               (rt ? (mo.partners||[]).find(p=>String(p.rt||'').toUpperCase()===rt.toUpperCase()) : null);
+    if(!pd || !(pd.fraud>0)){ st.notFraudDash++; continue; }
+    const key = target+'|'+am;
+    const g = (groups[key] = groups[key] || {});
+    const gk = rn+'|||'+tn;
+    const it = g[gk] = g[gk] || {r:rn, t:tn, rt, n:0, ops:{}};
+    it.n++; st.added++;
+    const op = iOp>=0 ? String(a[iOp]||'').trim() : '';
+    if(op) it.ops[op] = (it.ops[op]||0)+1;
+  }
+  return {target, st, groups, actMonths:[...actMonths]};
+}
+
+async function loadReturns(input){
+  const file = input.files[0]; if(!file) return;
+  try{
+    const wb = XLSX.read(await file.arrayBuffer());
+    let actRows=null, payRows=null;
+    wb.SheetNames.forEach(sn=>{
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1});
+      const h = (rows[0]||[]).map(x=>String(x||'').trim());
+      if(h.includes('Ритейл 1С') && h.includes('Номер')) actRows = rows;
+      else if(h.includes('Номер телефона')) payRows = rows;
+    });
+    if(!actRows || !payRows){ toast('❌ В файле нужны два листа: отчёт активаций и выплаты оператора'); return; }
+    const stored = JSON.parse(localStorage.getItem('as_dash_v4'));
+    const res = buildReturns(actRows, payRows, stored.months);
+    if(res.error){ toast('❌ '+res.error); return; }
+    const tmo = stored.months[res.target];
+    if(!tmo){ toast('❌ В дашборде нет данных за '+fmtM(res.target)+': сначала залей активации'); return; }
+    const s = res.st;
+    const msg = `Возврат из фрода → факт ${fmtM(res.target)}\n\n`+
+      `Номеров с выплатой в файле: ${s.paid}\n`+
+      `Вернуть в факт: ${s.added}\n`+
+      `Не вернём:\n`+
+      ` · у партнёра не было фрода в дашборде: ${s.notFraudDash}\n`+
+      ` · нет в отчёте активаций: ${s.noReport}\n`+
+      ` · нет месяца активации в дашборде: ${s.noMonth}\n\nДобавить?`;
+    if(!confirm(msg)) return;
+    Object.entries(res.groups).forEach(([key,g])=>setRetItems(tmo, key, Object.values(g)));
+    res.actMonths.forEach(am=>{ const key=res.target+'|'+am; if(!res.groups[key]) setRetItems(tmo, key, []); });
+    localStorage.setItem('as_dash_v4', JSON.stringify(stored));
+    DB = stored;
+    cur = res.target;
+    renderMonthBtns(); render();
+    toast(`✅ Возвращено в факт ${fmtM(res.target)}: ${s.added}`);
+    if(BOT_URL){
+      const secret = localStorage.getItem('as_api_secret') || 'as_secret_2026';
+      try{
+        await fetch(BOT_URL+'/upload/activations',{method:'POST',
+          headers:{'Content-Type':'application/json','X-API-Secret':secret},
+          body:JSON.stringify({month:res.target, data:tmo})});
+      }catch(e){ toast('⚠️ Посчитано, но на сервер не ушло: '+e.message); }
+    }
+  }catch(e){
+    toast('❌ Не получилось прочитать файл: '+e.message);
+  }finally{
+    input.value='';
   }
 }
 
@@ -1186,6 +1364,7 @@ function renderKPI(d,dp,pv){
       ${fraudPct>10 ? `<img class="mascot-inline valera" style="width:38px" src="assets/mascot/mascot-premium.png" alt="" title="Валера недоволен">` : ''}
     </div>
     <div class="kc"><div class="kl">Ср. акт. / партнёр</div><div class="kv">${d.avg}</div><div class="ks">${dp?`vs ${dp.avg} пред.`:'&nbsp;'}</div></div>
+    ${d.ret_total ? `<div class="kc hero" title="Номера из фрода, за которые оператор заплатил повторно: уже добавлены в факт, по торговым и партнёрам"><div class="kl">Возврат из фрода</div><div class="kv" style="color:var(--mint)">${d.ret_total}</div><div class="ks">уже в факте месяца</div></div>` : ''}
     ${d.unassigned ? `<div class="kc" style="border-color:rgba(230,120,40,.4)"><div class="kl" style="color:#e67828">${icAlertCircle}Без Торгового/Ритейла</div><div class="kv" style="color:#e67828">${d.unassigned}</div><div class="ks">не попали в разбивку по людям</div></div>` : ''}
     <div class="kc"><div class="kl">Активаций без фрода (факт)</div><div class="kv">${(d.total_no_fraud ?? (d.total-(d.fraud||0))).toLocaleString('ru')}</div><div class="ks">&nbsp;</div></div>
     ${forecastNoFraud ? `<div class="kc hero"><div class="kl">${icTrend}Прогноз без фрода</div><div class="kv" style="color:var(--mint)">${forecastNoFraudStr}</div><div class="ks">${forecastNoFraudSub}</div></div>` : ''}

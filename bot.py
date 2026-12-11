@@ -2351,8 +2351,24 @@ def send_message(text, parse_mode="HTML", chat_id=None, reply_markup=None):
     }
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
-    r = requests.post(url, json=payload, timeout=10)
-    return r.json()
+    # Telegram иногда рвёт соединение (Connection reset by peer) или просит
+    # подождать (429). Пробуем до 3 раз и НЕ роняем вызывающий код: при сбое
+    # возвращаем {"ok": False}, чтобы остальные сообщения всё равно ушли.
+    last_err = None
+    for attempt in range(3):
+        try:
+            r = requests.post(url, json=payload, timeout=10)
+            res = r.json()
+            if res.get("error_code") == 429:
+                time.sleep(min((res.get("parameters") or {}).get("retry_after", 2), 10))
+                continue
+            return res
+        except Exception as e:
+            last_err = e
+            logging.warning(f"send_message попытка {attempt+1}/3 не удалась: {e}")
+            time.sleep(1 + attempt)
+    logging.error(f"send_message: не отправлено после 3 попыток: {last_err}")
+    return {"ok": False, "description": str(last_err)}
 
 def grade_emoji(grade):
     return {"S": "🏆", "A": "🔥", "B": "👍", "C": "⚠️"}.get(grade, "")
@@ -3878,7 +3894,10 @@ def send_report():
         if any(offenders_by_reason.values()):
             db = load_db()
             register_pending_calls(db, offenders_by_reason)
-            send_personal_callouts(db, offenders_by_reason)
+            try:
+                send_personal_callouts(db, offenders_by_reason)
+            except Exception as e:
+                logging.error(f"send_personal_callouts error: {e}")
             save_db(db)
         praise_msg   = build_public_praise(tp_cur, has_bad=has_bad, last_date=last_date, days_in_month=days_in_month, contacts=contacts)
         callouts = [forecast_msg, fraud_msg, drop_msg, privl_msg, praise_msg]
@@ -3886,9 +3905,12 @@ def send_report():
         for msg in callouts:
             if msg:
                 time.sleep(1)
-                send_message(msg)
-                sent += 1
-                logging.info("Callout sent")
+                res_c = send_message(msg)
+                if res_c.get("ok"):
+                    sent += 1
+                    logging.info("Callout sent")
+                else:
+                    logging.error(f"Callout не отправлен: {res_c}")
 
         return jsonify({"status": "ok", "tg_ok": result.get("ok"),
                         "month": cur_key, "callouts_sent": sent})

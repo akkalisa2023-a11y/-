@@ -1014,6 +1014,23 @@ def handle_reactivation_admin_confirm_callback(callback_query):
             chat_id=tp_contact["id"]
         )
 
+def _find_reactivation_row(partners, rt_code, name):
+    """Строка отчёта для партнёра на отработке. Сначала по RT. По имени —
+    только если RT нет у записи или у строки: тёзка с другим RT не в счёт."""
+    rt_code = (rt_code or "").strip().upper()
+    if rt_code:
+        for p in partners:
+            if (p.get("rt") or "").strip().upper() == rt_code:
+                return p
+    key = norm_name(name)
+    for p in partners:
+        if norm_name(p.get("r", "")) != key:
+            continue
+        if rt_code and (p.get("rt") or "").strip():
+            continue
+        return p
+    return None
+
 def reconcile_reactivations(db, cur_key):
     """Вызывается после каждой заливки активаций — сверяет всех
     закреплённых на отслеживании партнёров с новыми данными за месяц.
@@ -1024,12 +1041,8 @@ def reconcile_reactivations(db, cur_key):
     reactivation = db.get("reactivation", {})
     if not reactivation:
         return
-    month_partners = {norm_name(p.get("r", "")): p for p in db["months"].get(cur_key, {}).get("partners", [])}
-    month_partners_by_rt = {
-        p.get("rt", "").strip().upper(): p
-        for p in db["months"].get(cur_key, {}).get("partners", [])
-        if p.get("rt", "").strip()
-    }
+    month_partners = db["months"].get(cur_key, {}).get("partners", [])
+    all_partners = [p for m in db["months"].values() for p in m.get("partners", [])]
     changed = False
     not_revived_by_tp = {}  # {tp_name: [partner_names]}
 
@@ -1038,13 +1051,17 @@ def reconcile_reactivations(db, cur_key):
             continue
         partner = req["partner"]
         tp_name = req["tp"]
-        # RT-код надёжнее имени (не ломается от разного написания/копирования
-        # лишнего текста) — сверяем по нему в первую очередь, если он есть.
-        rt_code = req.get("rt_code", "").strip().upper()
-        p = month_partners_by_rt.get(rt_code) if rt_code else None
-        if p is None:
-            p = month_partners.get(norm_name(partner))
+        rt_code = req.get("rt_code", "")
+        p = _find_reactivation_row(month_partners, rt_code, partner)
         acts = p.get("acts", 0) if p else 0
+        # Снимаем ложное «ожил», поставленное раньше по тёзке: по этому
+        # партнёру нет ни одной строки, а по имени есть только чужой RT
+        if (req.get("revived") and rt_code
+                and _find_reactivation_row(all_partners, rt_code, partner) is None
+                and any(norm_name(x.get("r", "")) == norm_name(partner) for x in all_partners)):
+            req["revived"] = False
+            req["notified_status"] = "none"
+            changed = True
         contact = db.get("tp_contacts", {}).get(tp_name)
 
         if req.get("last_acts") != acts:
